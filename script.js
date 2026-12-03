@@ -10,6 +10,8 @@ import { firebaseConfig } from "./firebase-config.js";
 
 const STORAGE_KEY = "laundryTrackerData";
 const THEME_KEY = "laundryTrackerTheme";
+const OWNER_KEY = "laundryTrackerActiveOwner";
+const MAX_BATCH_HISTORY = 2;
 
 const app = initializeApp(firebaseConfig);
 const db = getFirestore(app);
@@ -31,25 +33,66 @@ const defaultTypes = [
 const laundryItems = {};
 const itemNotes = {};
 let itemTypes = [...defaultTypes];
+let batchHistory = [];
+let activeOwner = localStorage.getItem(OWNER_KEY) || "Saya";
 let isRemoteReady = false;
 
 loadLocalData();
 loadTheme();
+updateOwnerButtons();
 renderItemTypes();
 renderList();
+renderHistory();
 startFirestoreSync();
 
 window.addLaundryItem = addLaundryItem;
 window.addCustomType = addCustomType;
-window.showCustomForm = showCustomForm;
-window.resetData = resetData;
-window.confirmResetData = confirmResetData;
-window.closeResetModal = closeResetModal;
+window.openCustomModal = openCustomModal;
+window.closeCustomModal = closeCustomModal;
+window.handleCustomInputKey = handleCustomInputKey;
 window.toggleTheme = toggleTheme;
 window.updateItemNote = updateItemNote;
+window.setActiveOwner = setActiveOwner;
+window.openArchiveModal = openArchiveModal;
+window.closeArchiveModal = closeArchiveModal;
+window.confirmArchiveBatch = confirmArchiveBatch;
+window.openHistoryModal = openHistoryModal;
+window.closeHistoryModal = closeHistoryModal;
+
+function setActiveOwner(owner) {
+  activeOwner = owner;
+  localStorage.setItem(OWNER_KEY, owner);
+  updateOwnerButtons();
+}
+
+function updateOwnerButtons() {
+  const btnSaya = document.getElementById("ownerSaya");
+  const btnKoko = document.getElementById("ownerKoko");
+
+  if (!btnSaya || !btnKoko) return;
+
+  btnSaya.classList.toggle("active", activeOwner === "Saya");
+  btnKoko.classList.toggle("active", activeOwner === "Koko");
+}
+
+function formatBatchDate(date = new Date()) {
+  const days = ["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"];
+  const months = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
+  const dayName = days[date.getDay()];
+  const dayNum = date.getDate();
+  const monthName = months[date.getMonth()];
+  const hours = String(date.getHours()).padStart(2, "0");
+  const minutes = String(date.getMinutes()).padStart(2, "0");
+  return `${dayName}, ${dayNum} ${monthName} • ${hours}:${minutes}`;
+}
 
 function addLaundryItem(name, amount = 1) {
-  laundryItems[name] = (laundryItems[name] || 0) + amount;
+  if (!laundryItems[name]) {
+    laundryItems[name] = { Saya: 0, Koko: 0 };
+  }
+
+  laundryItems[name][activeOwner] = (laundryItems[name][activeOwner] || 0) + amount;
+
   saveData();
   renderList();
 }
@@ -59,16 +102,64 @@ function getItemStep(name) {
 }
 
 function decreaseLaundryItem(name) {
-  const step = getItemStep(name);
-  laundryItems[name] = (laundryItems[name] || 0) - step;
+  if (!laundryItems[name]) return;
 
-  if (laundryItems[name] <= 0) {
+  const step = getItemStep(name);
+  const otherOwner = activeOwner === "Saya" ? "Koko" : "Saya";
+  let targetOwner = activeOwner;
+
+  if ((laundryItems[name][activeOwner] || 0) <= 0 && (laundryItems[name][otherOwner] || 0) > 0) {
+    targetOwner = otherOwner;
+  }
+
+  const beforeQty = laundryItems[name][targetOwner] || 0;
+  laundryItems[name][targetOwner] = Math.max(0, beforeQty - step);
+
+  const remainingTotal = (laundryItems[name].Saya || 0) + (laundryItems[name].Koko || 0);
+  if (remainingTotal <= 0) {
     delete laundryItems[name];
     delete itemNotes[name];
   }
 
   saveData();
   renderList();
+}
+
+function openCustomModal() {
+  const modal = document.getElementById("customModal");
+  const input = document.getElementById("itemName");
+  const ownerHint = document.getElementById("customOwnerHint");
+
+  if (ownerHint) {
+    ownerHint.textContent = `Input sebagai: ${activeOwner}`;
+  }
+
+  input.value = "";
+  modal.classList.remove("hidden");
+
+  // Auto-focus hanya di desktop; di HP/iPad user ketuk manual agar keyboard tidak menutupi layar
+  const isTouchDevice = window.matchMedia("(pointer: coarse)").matches;
+  if (!isTouchDevice) {
+    input.focus();
+  }
+}
+
+function closeCustomModal(event) {
+  if (event && event.target.id !== "customModal") {
+    return;
+  }
+
+  const modal = document.getElementById("customModal");
+  const input = document.getElementById("itemName");
+  input.blur();
+  modal.classList.add("hidden");
+}
+
+function handleCustomInputKey(event) {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    addCustomType();
+  }
 }
 
 function addCustomType() {
@@ -84,11 +175,10 @@ function addCustomType() {
     itemTypes.push(name);
   }
 
-  laundryItems[name] = (laundryItems[name] || 0) + 1;
+  addLaundryItem(name, 1);
   renderItemTypes();
-  saveData();
-  renderList();
   input.value = "";
+  closeCustomModal();
 }
 
 function renderItemTypes() {
@@ -105,36 +195,65 @@ function renderItemTypes() {
   });
 }
 
-function showCustomForm() {
-  const form = document.getElementById("customForm");
+function getTotals() {
+  let totalSaya = 0;
+  let totalKoko = 0;
 
-  form.classList.toggle("hidden");
+  Object.values(laundryItems).forEach((counts) => {
+    totalSaya += counts.Saya || 0;
+    totalKoko += counts.Koko || 0;
+  });
 
-  if (!form.classList.contains("hidden")) {
-    document.getElementById("itemName").focus();
-  }
+  return {
+    totalSaya,
+    totalKoko,
+    grandTotal: totalSaya + totalKoko,
+  };
 }
 
 function renderList() {
   const list = document.getElementById("list");
   const totalItems = document.getElementById("totalItems");
+  const ownerSubtotals = document.getElementById("ownerSubtotals");
+  const archiveBtn = document.getElementById("archiveBtn");
   list.innerHTML = "";
 
-  if (Object.keys(laundryItems).length === 0) {
+  const hasItems = Object.keys(laundryItems).length > 0;
+
+  if (!hasItems) {
     list.innerHTML = `<li class="empty">Belum ada barang laundry.</li>`;
   }
 
-  Object.entries(laundryItems).forEach(([name, qty]) => {
+  Object.entries(laundryItems).forEach(([name, counts]) => {
+    const sayaQty = counts.Saya || 0;
+    const kokoQty = counts.Koko || 0;
+    const itemTotal = sayaQty + kokoQty;
+
     const item = document.createElement("li");
+    const itemInfo = document.createElement("div");
     const itemName = document.createElement("span");
+    const itemBreakdown = document.createElement("small");
     const itemQty = document.createElement("strong");
     const actions = document.createElement("div");
     const plusButton = document.createElement("button");
     const minusButton = document.createElement("button");
     const noteInput = document.createElement("input");
 
+    itemInfo.className = "item-info";
     itemName.textContent = name;
-    itemQty.textContent = `${qty} pcs`;
+
+    const parts = [];
+    if (sayaQty > 0) parts.push(`Saya: ${sayaQty}`);
+    if (kokoQty > 0) parts.push(`Koko: ${kokoQty}`);
+    itemBreakdown.className = "item-breakdown";
+    itemBreakdown.textContent = parts.join(" • ");
+
+    itemInfo.appendChild(itemName);
+    if (parts.length > 0) {
+      itemInfo.appendChild(itemBreakdown);
+    }
+
+    itemQty.textContent = `${itemTotal} pcs`;
 
     actions.className = "item-actions";
 
@@ -157,44 +276,190 @@ function renderList() {
     actions.appendChild(plusButton);
     actions.appendChild(minusButton);
 
-    item.appendChild(itemName);
+    item.appendChild(itemInfo);
     item.appendChild(itemQty);
     item.appendChild(actions);
     item.appendChild(noteInput);
     list.appendChild(item);
   });
 
-  const total = Object.values(laundryItems).reduce((sum, qty) => sum + qty, 0);
-  totalItems.textContent = `${total} pcs`;
+  const { totalSaya, totalKoko, grandTotal } = getTotals();
+  totalItems.textContent = `${grandTotal} pcs`;
+  ownerSubtotals.textContent = grandTotal > 0 ? `Saya: ${totalSaya} • Koko: ${totalKoko}` : "";
+
+  if (archiveBtn) {
+    archiveBtn.classList.toggle("hidden", grandTotal === 0);
+  }
 }
 
-function resetData() {
-  const modal = document.getElementById("resetModal");
-  modal.classList.remove("hidden");
+function openHistoryModal() {
+  renderHistory();
+  document.getElementById("historyModal").classList.remove("hidden");
 }
 
-function confirmResetData() {
-  Object.keys(laundryItems).forEach((name) => delete laundryItems[name]);
-  Object.keys(itemNotes).forEach((name) => delete itemNotes[name]);
-  itemTypes = [...defaultTypes];
-  saveData();
-  renderItemTypes();
-  renderList();
-  closeResetModal();
+function closeHistoryModal(event) {
+  if (event && event.target.id !== "historyModal") {
+    return;
+  }
+  document.getElementById("historyModal").classList.add("hidden");
 }
 
-function closeResetModal(event) {
-  if (event && event.target.id !== "resetModal") {
+function openArchiveModal() {
+  const { totalSaya, totalKoko, grandTotal } = getTotals();
+  if (grandTotal === 0) return;
+
+  const summaryText = document.getElementById("archiveSummaryText");
+  if (summaryText) {
+    summaryText.textContent = `Simpan ${grandTotal} pcs (Saya: ${totalSaya}, Koko: ${totalKoko}) ke dalam riwayat pengiriman, lalu kosongkan daftar untuk totebag berikutnya?`;
+  }
+
+  document.getElementById("archiveModal").classList.remove("hidden");
+}
+
+function closeArchiveModal(event) {
+  if (event && event.target.id !== "archiveModal") {
+    return;
+  }
+  document.getElementById("archiveModal").classList.add("hidden");
+}
+
+function confirmArchiveBatch() {
+  const { totalSaya, totalKoko, grandTotal } = getTotals();
+  if (grandTotal === 0) {
+    closeArchiveModal();
     return;
   }
 
-  const modal = document.getElementById("resetModal");
-  modal.classList.add("hidden");
+  const structuredItems = Object.entries(laundryItems).map(([name, counts]) => {
+    const s = counts.Saya || 0;
+    const k = counts.Koko || 0;
+    return {
+      name,
+      total: s + k,
+      saya: s,
+      koko: k,
+      note: itemNotes[name] || "",
+    };
+  });
+
+  batchHistory.unshift({
+    date: formatBatchDate(),
+    totalPcs: grandTotal,
+    totalSaya,
+    totalKoko,
+    items: structuredItems,
+  });
+
+  if (batchHistory.length > MAX_BATCH_HISTORY) {
+    batchHistory = batchHistory.slice(0, MAX_BATCH_HISTORY);
+  }
+
+  Object.keys(laundryItems).forEach((name) => delete laundryItems[name]);
+  Object.keys(itemNotes).forEach((name) => delete itemNotes[name]);
+  itemTypes = [...defaultTypes];
+
+  saveData();
+  renderItemTypes();
+  renderList();
+  renderHistory();
+  closeArchiveModal();
+}
+
+function renderHistory() {
+  const historyList = document.getElementById("historyList");
+  if (!historyList) return;
+
+  historyList.innerHTML = "";
+
+  if (batchHistory.length === 0) {
+    historyList.innerHTML = `<div class="history-empty">Belum ada riwayat totebag yang dikirim.</div>`;
+    return;
+  }
+
+  batchHistory.forEach((batch) => {
+    const card = document.createElement("div");
+    card.className = "history-card";
+
+    const top = document.createElement("div");
+    top.className = "history-card-top";
+
+    const dateSpan = document.createElement("span");
+    dateSpan.className = "history-date";
+    dateSpan.textContent = batch.date;
+
+    const badgeSpan = document.createElement("span");
+    badgeSpan.className = "history-badge";
+    badgeSpan.textContent = `${batch.totalPcs} pcs`;
+
+    top.appendChild(dateSpan);
+    top.appendChild(badgeSpan);
+
+    const sub = document.createElement("div");
+    sub.className = "history-sub";
+    sub.textContent = `Saya: ${batch.totalSaya} pcs • Koko: ${batch.totalKoko} pcs`;
+
+    const rowsContainer = document.createElement("div");
+    rowsContainer.className = "history-item-rows";
+
+    if (Array.isArray(batch.items)) {
+      batch.items.forEach((entry) => {
+        const row = document.createElement("div");
+        row.className = "history-row";
+
+        if (typeof entry === "string") {
+          const textSpan = document.createElement("span");
+          textSpan.className = "history-row-name";
+          textSpan.textContent = entry;
+          row.appendChild(textSpan);
+        } else {
+          const leftSpan = document.createElement("span");
+          leftSpan.className = "history-row-name";
+          leftSpan.textContent = entry.name;
+
+          if (entry.note) {
+            const noteSpan = document.createElement("span");
+            noteSpan.className = "history-row-note";
+            noteSpan.textContent = ` (${entry.note})`;
+            leftSpan.appendChild(noteSpan);
+          }
+
+          const rightSpan = document.createElement("span");
+          rightSpan.className = "history-row-detail";
+
+          const owners = [];
+          if (entry.saya > 0) owners.push(`Saya: ${entry.saya}`);
+          if (entry.koko > 0) owners.push(`Koko: ${entry.koko}`);
+
+          rightSpan.innerHTML = `<strong>${entry.total} pcs</strong> (${owners.join(", ")})`;
+
+          row.appendChild(leftSpan);
+          row.appendChild(rightSpan);
+        }
+
+        rowsContainer.appendChild(row);
+      });
+    }
+
+    card.appendChild(top);
+    card.appendChild(sub);
+    card.appendChild(rowsContainer);
+    historyList.appendChild(card);
+  });
 }
 
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
-    closeResetModal();
+    closeCustomModal();
+    closeArchiveModal();
+    closeHistoryModal();
+  }
+});
+
+document.addEventListener("focusin", (event) => {
+  if (event.target.tagName === "INPUT" && window.matchMedia("(pointer: coarse)").matches) {
+    setTimeout(() => {
+      event.target.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 300);
   }
 });
 
@@ -221,6 +486,7 @@ async function startFirestoreSync() {
         saveLocalData();
         renderItemTypes();
         renderList();
+        renderHistory();
       },
       (error) => {
         console.error("Realtime Firestore gagal:", error);
@@ -258,9 +524,10 @@ async function saveRemoteData() {
 
 function getCurrentData() {
   return {
-    laundryItems: { ...laundryItems },
+    laundryItems: JSON.parse(JSON.stringify(laundryItems)),
     itemNotes: { ...itemNotes },
     itemTypes,
+    batchHistory: batchHistory.slice(0, MAX_BATCH_HISTORY),
     updatedAt: new Date().toISOString(),
   };
 }
@@ -284,9 +551,24 @@ function applySavedData(data) {
 
   Object.keys(laundryItems).forEach((name) => delete laundryItems[name]);
   Object.keys(itemNotes).forEach((name) => delete itemNotes[name]);
-  Object.assign(laundryItems, data.laundryItems || {});
+
+  const rawItems = data.laundryItems || {};
+  Object.entries(rawItems).forEach(([name, val]) => {
+    if (typeof val === "number") {
+      laundryItems[name] = { Saya: val, Koko: 0 };
+    } else if (val && typeof val === "object") {
+      laundryItems[name] = {
+        Saya: Number(val.Saya) || 0,
+        Koko: Number(val.Koko) || 0,
+      };
+    }
+  });
+
   Object.assign(itemNotes, data.itemNotes || {});
   itemTypes = [...new Set([...defaultTypes, ...savedTypes])];
+  batchHistory = Array.isArray(data.batchHistory)
+    ? data.batchHistory.slice(0, MAX_BATCH_HISTORY)
+    : [];
 }
 
 function updateItemNote(name, note) {

@@ -12,7 +12,7 @@
       document.documentElement.classList.add("dark-mode");
     }
   </script>
-  <link rel="stylesheet" href="style.css?v=4">
+  <link rel="stylesheet" href="style.css?v=8">
 </head>
 <body>
 
@@ -26,7 +26,7 @@
     <div class="header-actions">
       <span class="sync-status syncing" id="syncStatus">Menyambungkan...</span>
       <button type="button" class="theme-toggle" onclick="toggleTheme()" id="themeToggle" aria-label="Ganti tema">Dark</button>
-      <button type="button" class="reset" onclick="resetData()">Reset</button>
+      <button type="button" class="history-nav-btn" onclick="openHistoryModal()">History</button>
     </div>
   </header>
 
@@ -37,39 +37,80 @@
         <span>Klik untuk tambah pcs</span>
       </div>
 
+      <div class="owner-bar">
+        <span class="owner-label">Input sebagai:</span>
+        <div class="owner-switch" role="group" aria-label="Pilih pemilik barang">
+          <button type="button" class="owner-btn active" id="ownerSaya" onclick="setActiveOwner('Saya')">Saya</button>
+          <button type="button" class="owner-btn" id="ownerKoko" onclick="setActiveOwner('Koko')">Koko</button>
+        </div>
+      </div>
+
       <div class="item-grid" id="itemTypes"></div>
 
-      <button type="button" class="add-type" onclick="showCustomForm()">+ Tambah Jenis Barang</button>
-
-      <div class="form hidden" id="customForm">
-        <input type="text" id="itemName" placeholder="Contoh: Selimut">
-        <button type="button" onclick="addCustomType()">Tambah</button>
-      </div>
+      <button type="button" class="add-type" onclick="openCustomModal()">+ Tambah Jenis Barang</button>
     </section>
 
     <section class="panel laundry-panel">
       <div class="section-title">
         <h2>Daftar Laundry</h2>
-        <span id="totalItems">0 pcs</span>
+        <div class="total-summary">
+          <span id="totalItems">0 pcs</span>
+          <small id="ownerSubtotals"></small>
+        </div>
       </div>
 
       <ul id="list"></ul>
+
+      <button type="button" class="archive-btn hidden" id="archiveBtn" onclick="openArchiveModal()">
+        Simpan ke History
+      </button>
     </section>
   </div>
 </main>
 
-<div class="modal-overlay hidden" id="resetModal" role="dialog" aria-modal="true" aria-labelledby="resetTitle" onclick="closeResetModal(event)">
+<div class="modal-overlay hidden" id="customModal" role="dialog" aria-modal="true" aria-labelledby="customModalTitle" onclick="closeCustomModal(event)">
   <div class="modal">
-    <h2 id="resetTitle">Reset semua data?</h2>
-    <p>Daftar laundry dan jenis barang tambahan akan dihapus.</p>
+    <div class="modal-header">
+      <div>
+        <h2 id="customModalTitle">Tambah Jenis Barang</h2>
+        <small class="modal-subtitle" id="customOwnerHint">Input sebagai: Saya</small>
+      </div>
+      <button type="button" class="close-x-btn" onclick="closeCustomModal()" aria-label="Tutup">✕</button>
+    </div>
 
-    <div class="modal-actions">
-      <button type="button" class="cancel-button" onclick="closeResetModal()">Batal</button>
-      <button type="button" class="reset confirm-reset" onclick="confirmResetData()">Reset</button>
+    <div class="modal-form">
+      <input type="text" id="itemName" placeholder="Contoh: Selimut, Sprei, Handuk" onkeydown="handleCustomInputKey(event)">
+      <button type="button" class="confirm-archive" onclick="addCustomType()">Tambah</button>
     </div>
   </div>
 </div>
 
-<script type="module" src="script.js?v=4"></script>
+<div class="modal-overlay hidden" id="historyModal" role="dialog" aria-modal="true" aria-labelledby="historyModalTitle" onclick="closeHistoryModal(event)">
+  <div class="modal modal-history">
+    <div class="modal-header">
+      <div>
+        <h2 id="historyModalTitle">Riwayat Laundry</h2>
+        <small class="modal-subtitle">Menyimpan maksimal 2 totebag terakhir</small>
+      </div>
+      <button type="button" class="close-x-btn" onclick="closeHistoryModal()" aria-label="Tutup riwayat">✕</button>
+    </div>
+
+    <div id="historyList" class="history-list"></div>
+  </div>
+</div>
+
+<div class="modal-overlay hidden" id="archiveModal" role="dialog" aria-modal="true" aria-labelledby="archiveTitle" onclick="closeArchiveModal(event)">
+  <div class="modal">
+    <h2 id="archiveTitle">Simpan ke History?</h2>
+    <p id="archiveSummaryText">Daftar laundry saat ini akan dipindahkan ke riwayat dan daftar aktif akan dikosongkan untuk totebag berikutnya.</p>
+
+    <div class="modal-actions">
+      <button type="button" class="cancel-button" onclick="closeArchiveModal()">Batal</button>
+      <button type="button" class="confirm-archive" onclick="confirmArchiveBatch()">Simpan</button>
+    </div>
+  </div>
+</div>
+
+<script type="module" src="script.js?v=8"></script>
 </body>
 </html>
